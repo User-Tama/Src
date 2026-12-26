@@ -299,107 +299,61 @@ def main():
                     processed_count += 1
                     continue
 
-                # Recupero dei bitcoin ricevuti
+                # Recupera totale ricevuto e saldo con un'unica operazione.
                 retry = 0
                 retry_count = 6
                 sleep_seconds = 10
-                received_ok = False
+                address_info_ok = False
 
                 while retry < retry_count:
                     try:
-                        received_bitcoins = blockexplorer.get_received(
+                        received_bitcoins, current_balance = blockexplorer.get_address_info(
                             wallet.address
                         )
-                        received_ok = True
+                        address_info_ok = True
                         break
                     except Exception as e:
                         retry += 1
                         if retry < retry_count:
                             logging.warning(
-                                "Failed to get proper response for received "
-                                "bitcoins. Retry in {} seconds.".format(
-                                    sleep_seconds
-                                )
+                                "Risposta API non valida. Nuovo tentativo tra %s secondi.",
+                                sleep_seconds,
                             )
                             time.sleep(sleep_seconds)
                         else:
                             logging.error(
-                                "Failed to get response for received bitcoins "
-                                "after {} attempts. Word kept in dictionary: {}. "
-                                "Error: {}".format(
-                                    retry_count, dictionary_word, e
-                                )
+                                "Impossibile verificare l'indirizzo dopo %s tentativi. "
+                                "Parola lasciata nel dizionario: %s. Errore: %s",
+                                retry_count, dictionary_word, e,
                             )
 
-                if not received_ok:
-                    # Non è un tentativo completato: la parola resta nel file.
+                if not address_info_ok:
+                    # Se la richiesta fallisce, la parola resta nel dizionario.
                     f_dictionary.seek(line_end)
                     continue
 
-                # Se non ha mai ricevuto bitcoin, il controllo è completato.
-                if received_bitcoins == 0:
-                    mark_processed(
-                        dictionary_word, line_start, line_end,
-                        len(content), f_processed
+                # Mostra sempre i dettagli di ogni parola che genera un wallet
+                # valido e il cui indirizzo è stato verificato, anche quando
+                # non ha mai ricevuto BTC e il saldo è quindi pari a zero.
+                output = (
+                    "Info:{},{:.8f},{},{},{:.8f}".format(
+                        dictionary_word,
+                        received_bitcoins,
+                        wallet.address,
+                        wallet.private_key,
+                        current_balance
                     )
-                    processed_count += 1
-                    if processed_count % 100 == 0:
-                        logging.info("Parole elaborate: {}".format(processed_count))
-                    continue
-
-                # Recupero del saldo attuale
-                retry = 0
-                retry_count = 5
-                sleep_seconds = 15
-                balance_ok = False
-
-                while retry < retry_count:
-                    try:
-                        current_balance = blockexplorer.get_balance(
-                            wallet.address
-                        )
-                        balance_ok = True
-                        break
-                    except Exception as e:
-                        retry += 1
-                        if retry < retry_count:
-                            logging.warning(
-                                "Failed to get proper response for balance. "
-                                "Retry in {} seconds.".format(sleep_seconds)
-                            )
-                            time.sleep(sleep_seconds)
-                        else:
-                            logging.error(
-                                "Failed to get response for balance after "
-                                "{} attempts. Word kept in dictionary: {}. "
-                                "Error: {}".format(
-                                    retry_count, dictionary_word, e
-                                )
-                            )
-
-                if not balance_ok:
-                    # Non cancellare: il saldo non è stato verificato.
-                    f_dictionary.seek(line_end)
-                    continue
+                )
+                logging.info(output)
 
                 if current_balance == 0:
+                    # Mantiene Test.txt nel formato originale: una parola per riga.
                     f_test.write(dictionary_word + "\n")
                     f_test.flush()
-                    logging.info(dictionary_word)
 
                 elif current_balance > 0:
-                    output = (
-                        "Info:{},{:.8f},{},{},{:.8f}".format(
-                            dictionary_word,
-                            received_bitcoins,
-                            wallet.address,
-                            wallet.private_key,
-                            current_balance
-                        )
-                    )
                     f_balance.write(output + "\n")
                     f_balance.flush()
-                    logging.info(output)
 
                 mark_processed(
                     dictionary_word, line_start, line_end,
