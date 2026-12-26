@@ -19,10 +19,8 @@ class BaseBlockExplorer(object):
     def open_session(self):
         logging.info("Opening new session to {}".format(self._base_url))
         self.session = requests.Session()
-        open_session = self.session.get(self._base_url)
-        if open_session.status_code != requests.codes.ok:
-            raise Exception("Error: Failed to open connection to {}. Error: {}".format(self._base_url,
-                                                                                       open_session.text))
+        # La sessione viene creata senza una richiesta HTTP di prova.
+        # La prima richiesta reale sarà quella relativa all'indirizzo.
 
     @abstractmethod
     def close_session(self):
@@ -59,6 +57,17 @@ class BaseBlockExplorer(object):
             logging.error("Got invalid bitcoin balance response: '{}'".format(bitcoin_balance_text))
             raise
         return bitcoin_balance
+
+    def get_address_info(self, public_address):
+        """Restituisce (totale_ricevuto_BTC, saldo_corrente_BTC).
+
+        I provider che non hanno un endpoint combinato usano il metodo
+        compatibile a due chiamate. BlockchainInfo e Insight lo sovrascrivono.
+        """
+        return (
+            self.get_received(public_address),
+            self.get_balance(public_address),
+        )
 
     @staticmethod
     def text_to_float(text):
@@ -114,8 +123,11 @@ class BlockchainInfo(BaseBlockExplorer):
 
     def __init__(self):
         BaseBlockExplorer.__init__(self)
-        self._api_limit_seconds = 10
-        logging.info("Note there is a {} second wait between each API call to respect posted limits".format(self._api_limit_seconds))
+        self._api_limit_seconds = 5
+        logging.info(
+            "Pausa API Blockchain.info: %s secondi tra le richieste",
+            self._api_limit_seconds,
+        )
         self._base_url = "https://blockchain.info"
         self._base_url_received = "{}/q/getreceivedbyaddress".format(self._base_url)
         self._base_url_balance = "{}/q/addressbalance".format(self._base_url)
@@ -126,25 +138,39 @@ class BlockchainInfo(BaseBlockExplorer):
     def close_session(self):
         return BaseBlockExplorer.close_session(self)
 
-    def get_balance(self, public_address):
-        logging.debug("Sleeping {} seconds before making API call".format(self._api_limit_seconds))
+    def get_address_info(self, public_address):
+        """Una sola GET: rawaddr contiene total_received e final_balance."""
+        if not self.session:
+            raise Exception("Devi chiamare open_session() prima della richiesta")
+
         time.sleep(self._api_limit_seconds)
-        try:
-            balance = BaseBlockExplorer.get_balance(self, public_address)
-            btc_balance = self.satoshi_to_btc(balance)
-        except Exception as e:
-            raise
-        return btc_balance
+        url = "{}/rawaddr/{}?limit=1".format(self._base_url, public_address)
+        logging.debug("Richiesta combinata: %s", url)
+
+        response = self.session.get(url, timeout=30)
+        response.raise_for_status()
+        data = response.json()
+
+        received_sat = data.get("total_received")
+        balance_sat = data.get("final_balance")
+        if received_sat is None or balance_sat is None:
+            raise ValueError("Risposta Blockchain.info incompleta: mancano total_received/final_balance")
+
+        return (
+            self.satoshi_to_btc(float(received_sat)),
+            self.satoshi_to_btc(float(balance_sat)),
+        )
+
+    # Metodi mantenuti per compatibilità con eventuale altro codice.
+    def get_balance(self, public_address):
+        time.sleep(self._api_limit_seconds)
+        balance = BaseBlockExplorer.get_balance(self, public_address)
+        return self.satoshi_to_btc(balance)
 
     def get_received(self, public_address):
-        logging.debug("Sleeping {} seconds before making API call".format(self._api_limit_seconds))
         time.sleep(self._api_limit_seconds)
-        try:
-            received = BaseBlockExplorer.get_received(self, public_address)
-            btc_received = self.satoshi_to_btc(received)
-        except Exception as e:
-            raise
-        return btc_received
+        received = BaseBlockExplorer.get_received(self, public_address)
+        return self.satoshi_to_btc(received)
 
 class BlockExplorerCom(BaseBlockExplorer):
     STRING_TYPE = "blockexplorercom"
